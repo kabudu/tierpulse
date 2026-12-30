@@ -22,6 +22,7 @@ use uuid::Uuid;
 
 pub mod config;
 pub mod egress;
+mod feeds;
 pub mod inference;
 pub mod metrics;
 pub mod models;
@@ -260,6 +261,7 @@ pub async fn analyze_handler(
             .into_response();
         }
 
+        let mut feeds=feeds::Context::load(&payload.symbols,payload.lookback_hours,payload.max_articles_per_symbol).await;
         let mut final_results: Vec<Option<SentimentResult>> = vec![None; payload.symbols.len()];
         let mut symbols_to_fetch_news: Vec<(usize, Symbol)> = Vec::new();
 
@@ -318,10 +320,11 @@ pub async fn analyze_handler(
         if !symbols_to_fetch_news.is_empty() {
             let only_symbols: Vec<Symbol> = symbols_to_fetch_news
                 .iter()
+                .filter(|(_,s)| !feeds.titles.contains_key(&s.ticker))
                 .map(|(_, s)| s.clone())
                 .collect();
 
-            match providers::fetch_batch_news(
+            let pending_news = providers::fetch_batch_news(
                 &request_id,
                 &only_symbols,
                 payload.lookback_hours,
@@ -329,12 +332,21 @@ pub async fn analyze_handler(
                 &state.config,
                 &state.http_client,
                 &state.metrics,
-            )
-            .await
-            {
-                Ok(batch_outcome) => {
+            );
+            let outcome = if feeds.enabled {
+                match tokio::time::timeout(std::time::Duration::from_secs(15),pending_news).await {
+                    Ok(Ok(batch)) => Ok(batch),
+                    other => {
+                        feeds.health.insert("fallback".into(),if other.is_err() {"PROVIDER_TIMEOUT"}else{"PROVIDER_UNAVAILABLE"}.into());
+                        Ok(providers::BatchNewsOutcome{news_by_ticker:Default::default(),all_news_sources_attempted:false,budget_exhausted:false})
+                    }
+                }
+            } else {pending_news.await};
+            match outcome {
+                Ok(mut batch_outcome) => {
                     let can_escalate_to_llm =
-                        batch_outcome.all_news_sources_attempted || batch_outcome.budget_exhausted;
+                        (batch_outcome.all_news_sources_attempted || batch_outcome.budget_exhausted) && !feeds.enabled;
+                    batch_outcome.news_by_ticker.extend(feeds.titles.clone());
                     for (orig_idx, symbol) in symbols_to_fetch_news {
                         if let Some(list) = batch_outcome.news_by_ticker.get(&symbol.ticker) {
                             if !list.is_empty() {
@@ -347,7 +359,7 @@ pub async fn analyze_handler(
                                         label,
                                         confidence,
                                         source_tier: "tier_1_local_onnx".to_string(),
-                                        news_provider: Some("batch_news".to_string()),
+                                        news_provider: Some(if feeds.titles.contains_key(&symbol.ticker) {"shared_news"} else {"batch_news"}.to_string()),
                                         article_count: list.len() as i32,
                                         reasoning: None,
                                     };
@@ -378,7 +390,7 @@ pub async fn analyze_handler(
                             }
                         }
 
-                        if state.config.require_news {
+                        if state.config.require_news || feeds.enabled {
                             final_results[orig_idx] = Some(unavailable_sentiment(&symbol.ticker));
                             continue;
                         }
@@ -412,7 +424,7 @@ pub async fn analyze_handler(
                     state
                         .metrics
                         .record_fallback_transition("tier_2_news", "intelligence_exhaustion");
-                    if state.config.require_news {
+                    if state.config.require_news || feeds.enabled {
                         for (idx, symbol) in symbols_to_fetch_news {
                             final_results[idx] = Some(unavailable_sentiment(&symbol.ticker));
                         }
@@ -483,6 +495,16 @@ pub async fn analyze_handler(
             execution_time_ms: start.elapsed().as_millis(),
         };
 
+        if feeds.enabled {
+            feeds.health.extend(providers::news_holds());
+            let mut body=serde_json::json!(response);
+            for row in body["results"].as_array_mut().into_iter().flatten(){
+                row["news_status"]=serde_json::json!(if row["source_tier"]=="unavailable" {feeds.absence()} else {"FRESH_SENTIMENT"});
+            }
+            body["provider_health"]=serde_json::json!(feeds.health);
+            body["filings"]=serde_json::json!(feeds.events);
+            return (StatusCode::OK,Json(body)).into_response();
+        }
         (StatusCode::OK, Json(response)).into_response()
     })
     .await;

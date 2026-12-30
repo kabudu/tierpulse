@@ -118,6 +118,7 @@ RUN find target -name "libonnxruntime.so*" -exec cp {} /app/libonnxruntime.so \;
 # Stage 3: Production (Distroless)
 # Use Debian 13 distroless runtime to match builder ABI expectations (glibc/libstdc++)
 FROM gcr.io/distroless/cc-debian13 AS runtime
+COPY scripts/collect_feeds.py /opt/tierpulse/collect_feeds.py
 WORKDIR /app
 COPY --from=builder /app/tierpulse /app/tierpulse
 COPY --from=builder /app/libonnxruntime.so* /usr/lib/

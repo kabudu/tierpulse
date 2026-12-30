@@ -17,6 +17,27 @@ const MAX_RETRIES: u32 = 2;
 const BASE_BACKOFF_MS: u64 = 120;
 const MAX_BACKOFF_MS: u64 = 900;
 
+type Holds = dashmap::DashMap<String, (std::time::Instant, &'static str)>;
+static HOLDS: std::sync::LazyLock<Holds> = std::sync::LazyLock::new(Holds::new);
+
+pub fn news_holds() -> HashMap<String, String> {
+    HOLDS
+        .iter()
+        .filter(|e| e.value().0 > std::time::Instant::now())
+        .map(|e| (e.key().clone(), e.value().1.to_string()))
+        .collect()
+}
+
+fn hold(provider: &str, reason: &'static str, seconds: u64) {
+    HOLDS.insert(
+        provider.to_string(),
+        (
+            std::time::Instant::now() + StdDuration::from_secs(seconds),
+            reason,
+        ),
+    );
+}
+
 fn should_retry_status(status: reqwest::StatusCode) -> bool {
     status.is_server_error()
 }
@@ -48,6 +69,12 @@ async fn send_with_retry<F>(
 where
     F: FnMut() -> reqwest::RequestBuilder,
 {
+    if HOLDS
+        .get(provider)
+        .is_some_and(|h| h.0 > std::time::Instant::now())
+    {
+        return Err(anyhow::anyhow!("provider cooldown"));
+    }
     for attempt in 0..=MAX_RETRIES {
         metrics.record_provider_call(provider);
         match build_request().send().await {
@@ -55,6 +82,17 @@ where
                 if !response.status().is_success() {
                     let status_class = format!("{}xx", response.status().as_u16() / 100);
                     metrics.record_provider_error(provider, &status_class);
+                    if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+                        let seconds = response
+                            .headers()
+                            .get("retry-after")
+                            .and_then(|v| v.to_str().ok())
+                            .and_then(|v| v.parse().ok())
+                            .unwrap_or(60u64);
+                        hold(provider, "PROVIDER_RATE_LIMITED", seconds.clamp(1, 86400));
+                    } else if response.status().is_server_error() && attempt == MAX_RETRIES {
+                        hold(provider, "PROVIDER_UNAVAILABLE", 30);
+                    }
                 }
                 if should_retry_status(response.status()) && attempt < MAX_RETRIES {
                     backoff_sleep(attempt).await;
@@ -68,7 +106,16 @@ where
                     backoff_sleep(attempt).await;
                     continue;
                 }
-                return Err(anyhow::anyhow!("request failed: {}", error));
+                hold(
+                    provider,
+                    if error.is_timeout() {
+                        "PROVIDER_TIMEOUT"
+                    } else {
+                        "PROVIDER_UNAVAILABLE"
+                    },
+                    30,
+                );
+                return Err(anyhow::anyhow!("provider request failed"));
             }
         }
     }
@@ -275,6 +322,13 @@ pub async fn fetch_batch_news(
     );
 
     let mut remaining_budget = config.provider_call_budget_per_request;
+    if symbols.is_empty() {
+        return Ok(BatchNewsOutcome {
+            news_by_ticker: HashMap::new(),
+            all_news_sources_attempted: false,
+            budget_exhausted: false,
+        });
+    }
     let mut results: HashMap<String, Vec<String>> = HashMap::new();
     let tickers: Vec<String> = symbols.iter().map(|s| s.ticker.clone()).collect();
     let tickers_param = tickers.join(",");
