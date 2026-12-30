@@ -13,6 +13,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+## [1.5.0] - 2026-12-30
+
+### Added
+
+- Optional central Alpaca and Massive headline snapshots with per-ticker deduplication and local sentiment scoring.
+- SEC filing events separate from sentiment, feed freshness and quota reporting, and a fixed-origin publisher for credential owners.
+
+### Changed
+
+- Snapshot mode only requests unresolved symbols from existing providers and suppresses ticker-only LLM calls.
+
 ## [1.4.1] - 2026-09-23
 
 ### Fixed

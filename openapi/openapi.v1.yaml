@@ -118,6 +118,14 @@ components:
       type: object
       required: [request_id, results, execution_time_ms]
       properties:
+        provider_health:
+          type: object
+          additionalProperties:
+            type: string
+        filings:
+          type: array
+          items:
+            type: object
         request_id:
           type: string
         results:
@@ -131,6 +139,8 @@ components:
       required:
         [symbol, sentiment_score, label, confidence, source_tier, article_count]
       properties:
+        news_status:
+          type: string
         symbol:
           type: string
         sentiment_score:
