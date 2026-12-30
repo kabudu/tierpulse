@@ -1,20 +1,6 @@
-# Stage 1: Model Prep (Python)
-# Optimized: Runs on host (x86_64) but targets the correct architecture quantization
-FROM --platform=$BUILDPLATFORM python:3.11-slim AS model-prep
-ARG TARGETARCH
-ARG MODEL_ID=ProsusAI/finbert
-WORKDIR /app
-RUN pip install --no-cache-dir torch transformers onnx optimum[onnxruntime]
-
-# Copy the export script
-COPY scripts/export_model.py .
-
-# Run the export and quantization
-# We pass --arch to ensure quantization is optimized for the intended target
-RUN python export_model.py --arch $TARGETARCH --model-id "$MODEL_ID" && \
-    mv model_onnx/model.onnx /app/model.onnx && \
-    mv model_onnx/tokenizer.json /app/tokenizer.json && \
-    mv model_onnx/model_labels.json /app/model_labels.json
+# Reuse the unchanged FinBERT export for each target architecture.
+# To change models, export and validate a new bundle using scripts/export_model.py.
+FROM boxedcode/tierpulse:1.4.1@sha256:44b82b24cc546fbfa6749553fa3449ba5a46680013275b3e92b4a1d4c4433618 AS model-prep
 
 # Stage 2: Binary Build (Rust)
 # Uses latest slim toolchain image (Debian 13/trixie lineage) for successful ort linking

@@ -13,7 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-## [1.5.0] - 2026-12-30
+## [1.5.1] - 2026-12-30
+
+### Fixed
+
+- Reuse the pinned multi-platform 1.4.1 FinBERT model artifacts. This is the first published image with the shared feeds below; 1.5.0 failed during model export.
 
 ### Added
 
